@@ -62,6 +62,7 @@ _Combinez plusieurs mots pour affiner votre recherche !_
 - Par nom anglais : `euro`, `arrow`, `heart`
 - Par code hexadécimal : `20AC`, `2192`
 - Par entité HTML : `&euro;`, `&#8364;`
+- Zones à usage privé (icônes de polices) : collez le caractère ou tapez son code (`E0E0`, `U+F0000`, ``, `&#xE0E0;`). Sans glyphe dans vos polices, il s'affiche en carré avec son code.
 
 ### 📋 Copie instantanée
 

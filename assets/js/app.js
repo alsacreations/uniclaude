@@ -1385,8 +1385,7 @@ function updateURL(searchTerm, blockName) {
 function getCharacterFromHash() {
   const match = window.location.hash.match(/^#(?:U\+)?([0-9A-F]{4,6})$/i);
   if (!match) return undefined;
-  const codePoint = parseInt(match[1], 16);
-  return allCharacters.find((c) => c.codePoint === codePoint);
+  return findCharacter(parseInt(match[1], 16));
 }
 
 /**
@@ -1609,6 +1608,159 @@ function getCharacterName(codePoint, blockName) {
   // Génération de noms génériques basés sur le bloc
   const hex = codePoint.toString(16).toUpperCase().padStart(4, "0");
   return `${blockName.toUpperCase()} U+${hex}`;
+}
+
+// ===== Codes hors des blocs chargés : usage privé, demi-codes… =====
+const MAX_CODE_POINT = 0x10ffff;
+
+/**
+ * Zones à usage privé (PUA) : aucun caractère standard, chaque police
+ * (souvent une police d'icônes) y dessine ce qu'elle veut. Trop vastes
+ * pour être listées : on crée la fiche à la demande.
+ */
+const PRIVATE_USE_AREAS = [
+  { name: "Private Use Area", start: 0xe000, end: 0xf8ff },
+  { name: "Supplementary Private Use Area-A", start: 0xf0000, end: 0xffffd },
+  { name: "Supplementary Private Use Area-B", start: 0x100000, end: 0x10fffd },
+];
+
+/**
+ * Lit un code point dans une saisie : caractère collé seul, ou code écrit
+ * (E0E0, U+E0E0, 0xE0E0, , \u{F0000}, &#xE0E0;, &#57568;).
+ * Aucune évaluation (ni JSON.parse ni eval) : expression régulière + parseInt.
+ * @param {string} term
+ * @returns {number|null}
+ */
+function parseCodePointQuery(term) {
+  const t = term.trim();
+  if (!t) return null;
+  // Un seul code point (un demi-code isolé compte pour un)
+  if ([...t].length === 1) return t.codePointAt(0);
+
+  const patterns = [
+    [/^(?:u\+|0x|&#x)([0-9a-f]{1,8});?$/i, 16],
+    [/^\\u([0-9a-f]{4})$/i, 16],
+    [/^\\u\{([0-9a-f]{1,8})\}$/i, 16],
+    [/^([0-9a-f]{4,8})$/i, 16],
+    [/^&#(\d{1,8});?$/, 10],
+  ];
+  for (const [re, base] of patterns) {
+    const match = t.match(re);
+    if (match) return parseInt(match[1], base);
+  }
+  return null;
+}
+
+/**
+ * Nature d'un code point absent des blocs chargés
+ * @param {number} codePoint
+ * @returns {{kind: string, area?: Object}|null}
+ */
+function classifyCodePoint(codePoint) {
+  if (codePoint > MAX_CODE_POINT) return { kind: "outside" };
+  if (codePoint >= 0xd800 && codePoint <= 0xdfff) return { kind: "surrogate" };
+  if (
+    (codePoint >= 0xfdd0 && codePoint <= 0xfdef) ||
+    (codePoint & 0xfffe) === 0xfffe
+  ) {
+    return { kind: "noncharacter" };
+  }
+  const area = PRIVATE_USE_AREAS.find(
+    (a) => codePoint >= a.start && codePoint <= a.end
+  );
+  return area ? { kind: "private", area } : null;
+}
+
+function isPrivateUse(codePoint) {
+  return classifyCodePoint(codePoint)?.kind === "private";
+}
+
+/**
+ * Fiche d'un caractère à usage privé, créée à la volée
+ * @param {number} codePoint
+ * @returns {Object|null}
+ */
+function createPrivateUseCharacter(codePoint) {
+  const info = classifyCodePoint(codePoint);
+  if (info?.kind !== "private") return null;
+  return {
+    char: String.fromCodePoint(codePoint),
+    codePoint,
+    hex: codePoint.toString(16).toUpperCase().padStart(4, "0"),
+    decimal: codePoint,
+    block: info.area.name,
+    blockName: info.area.name,
+    name: getCharacterName(codePoint, "Private Use"),
+    htmlEntity: getHtmlEntity(codePoint),
+    emojiGroup: null,
+    emojiSubgroup: null,
+    privateUse: true,
+  };
+}
+
+/**
+ * Caractère d'un code point : celui des blocs chargés, sinon
+ * une fiche à usage privé (ou undefined)
+ * @param {number} codePoint
+ * @returns {Object|undefined}
+ */
+function findCharacter(codePoint) {
+  return (
+    allCharacters.find((c) => c.codePoint === codePoint) ||
+    createPrivateUseCharacter(codePoint) ||
+    undefined
+  );
+}
+
+/**
+ * Explication pour un code qui ne peut pas être un caractère
+ * @param {string} term
+ * @returns {string|null}
+ */
+function describeInvalidCodePoint(term) {
+  const codePoint = parseCodePointQuery(term);
+  if (codePoint === null) return null;
+  const kind = classifyCodePoint(codePoint)?.kind;
+  const hex = `U+${codePoint.toString(16).toUpperCase().padStart(4, "0")}`;
+  if (kind === "outside") {
+    return `${hex} dépasse la limite d'Unicode (U+10FFFF).`;
+  }
+  if (kind === "surrogate") {
+    return `${hex} est un demi-code (surrogate)${NBSP}: il ne forme un caractère qu'en paire, en UTF-16.`;
+  }
+  if (kind === "noncharacter") {
+    return `${hex} est un non-caractère, réservé à l'usage interne des logiciels.`;
+  }
+  return null;
+}
+
+/**
+ * Carré avec le code en hexadécimal, à la place d'un glyphe absent
+ * (4 chiffres sur 2 colonnes, 6 sur 3)
+ * @param {Object} charData
+ * @returns {HTMLElement}
+ */
+function createHexBox(charData) {
+  const digits =
+    charData.hex.length <= 4 ? charData.hex : charData.hex.padStart(6, "0");
+  const box = document.createElement("span");
+  box.className = "hex-box";
+  box.setAttribute("aria-hidden", "true");
+  box.style.setProperty("--cols", digits.length / 2);
+  for (const digit of digits) {
+    const span = document.createElement("span");
+    span.textContent = digit;
+    box.append(span);
+  }
+  return box;
+}
+
+/**
+ * Un caractère à usage privé sans glyphe dans les polices du système
+ * s'affiche en carré à code (voir createHexBox)
+ */
+function needsHexBox(charData) {
+  return isPrivateUse(charData.codePoint) && !hasGlyph(charData);
 }
 
 // ===== Entités HTML nommées =====
@@ -2206,6 +2358,8 @@ function createCharacterCard(charData, index) {
   let glyph;
   if (isSpaceChar(charData)) {
     glyph = createSpaceSymbol(charData);
+  } else if (needsHexBox(charData)) {
+    glyph = createHexBox(charData);
   } else {
     glyph = document.createElement("span");
     glyph.setAttribute("aria-hidden", "true");
@@ -2253,6 +2407,7 @@ let fontMetrics = {
 };
 
 const specimen = {
+  root: document.getElementById("specimen"),
   hex: document.getElementById("specimenHex"),
   block: document.getElementById("specimenBlock"),
   glyph: document.getElementById("specimenGlyph"),
@@ -2277,17 +2432,30 @@ function getCharTags(charData) {
 function selectCharacter(charData) {
   if (!charData) return;
   selectedCharacter = charData;
+  specimen.root.classList.remove("is-stale");
   const invisible = isSpaceChar(charData);
+  const privateUse = isPrivateUse(charData.codePoint);
 
   specimen.hex.textContent = `U+${charData.hex}`;
   specimen.block.textContent = charData.block;
-  specimen.block.setAttribute(
-    "aria-label",
-    `${charData.block}, afficher tout le bloc`
-  );
+  // Une zone à usage privé n'est pas listée : rien à parcourir
+  specimen.block.disabled = privateUse;
+  if (privateUse) {
+    specimen.block.removeAttribute("aria-label");
+  } else {
+    specimen.block.setAttribute(
+      "aria-label",
+      `${charData.block}, afficher tout le bloc`
+    );
+  }
   specimen.name.textContent = charData.name;
 
-  specimen.glyph.textContent = charData.char;
+  specimen.glyph.textContent = "";
+  if (needsHexBox(charData)) {
+    specimen.glyph.append(createHexBox(charData));
+  } else {
+    specimen.glyph.textContent = charData.char;
+  }
   specimen.glyph.classList.toggle("is-invisible", invisible);
   specimen.glyph.classList.toggle(
     "is-nobreak",
@@ -2297,7 +2465,11 @@ function selectCharacter(charData) {
 
   const { tags = [], tagsFr = [] } = getCharTags(charData);
   const aka = (tagsFr.length ? tagsFr : tags).slice(0, 4).join(", ");
-  specimen.aka.textContent = aka ? `Aussi${NBSP}: ${aka}` : "";
+  if (privateUse) {
+    specimen.aka.textContent = `Zone à usage privé${NBSP}: aucun caractère standard, le dessin dépend de la police (souvent une police d'icônes).`;
+  } else {
+    specimen.aka.textContent = aka ? `Aussi${NBSP}: ${aka}` : "";
+  }
 
   // Un exemple d'usage par famille de fonte, adapté au type de signe ;
   // le caractère y est surligné (indispensable pour une espace)
@@ -2449,6 +2621,7 @@ function getContextSamples(charData) {
   if (codePoint === 0x00a0 || codePoint === 0x2007) return CONTEXT_SAMPLES.nbsp;
   if (codePoint === 0x202f) return CONTEXT_SAMPLES.nnbsp;
   if (isSpaceChar(charData)) return CONTEXT_SAMPLES.space;
+  if (isPrivateUse(codePoint)) return CONTEXT_SAMPLES.symbol;
   if (charData.emojiGroup || is(/\p{Emoji_Presentation}/u))
     return CONTEXT_SAMPLES.emoji;
   if (is(/\p{M}/u)) return CONTEXT_SAMPLES.mark;
@@ -2591,8 +2764,7 @@ async function copyText(text, shown) {
  */
 async function copyToClipboard(charData) {
   if (charData.codePoint !== undefined) {
-    const full =
-      allCharacters.find((c) => c.codePoint === charData.codePoint) || charData;
+    const full = findCharacter(charData.codePoint) || charData;
     selectCharacter(full);
     updateHash(full);
   }
@@ -2821,6 +2993,12 @@ function scoreWord(char, word, strict) {
 function searchCharacters(characters, rawTerm) {
   const term = rawTerm.trim();
 
+  // Code à usage privé (collé ou écrit) : absent des blocs, fiche à la volée
+  const codePoint = parseCodePointQuery(term);
+  const privateChar =
+    codePoint !== null ? createPrivateUseCharacter(codePoint) : null;
+  if (privateChar) return [privateChar];
+
   // Caractère collé tel quel
   const direct = characters.filter((c) => c.char === term);
   if (direct.length) return direct;
@@ -2878,7 +3056,8 @@ function filterCharacters(searchTerm, blockName) {
   }
 
   // Pas de carrés vides : on écarte les caractères sans glyphe
-  filteredCharacters = filtered.filter(hasGlyph);
+  // (sauf l'usage privé, demandé explicitement et montré en carré à code)
+  filteredCharacters = filtered.filter((c) => c.privateUse || hasGlyph(c));
 
   // Mettre à jour l'URL avec les paramètres de recherche
   updateURL(searchTerm, blockName);
@@ -2895,7 +3074,19 @@ function filterCharacters(searchTerm, blockName) {
     if (searchTerm && filteredCharacters.length) {
       selectCharacter(filteredCharacters[0]);
     }
+    // Code qui ne peut pas être un caractère : on explique pourquoi
+    const invalid =
+      searchTerm && !filteredCharacters.length
+        ? describeInvalidCodePoint(searchTerm)
+        : null;
+    if (invalid) statsDisplay.textContent = invalid;
   }
+
+  // Aucun résultat : la fiche du caractère précédent passe au second plan
+  specimen.root.classList.toggle(
+    "is-stale",
+    Boolean(searchTerm) && !filteredCharacters.length
+  );
 }
 
 function clearSearch() {
@@ -3071,6 +3262,8 @@ function renderFavorites() {
     copyBtn.setAttribute("aria-label", `Copier ${fav.name}, U+${fav.hex}`);
     if (isSpaceChar(fav)) {
       copyBtn.appendChild(createSpaceSymbol(fav));
+    } else if (needsHexBox(fav)) {
+      copyBtn.appendChild(createHexBox(fav));
     } else {
       copyBtn.textContent = fav.char;
     }

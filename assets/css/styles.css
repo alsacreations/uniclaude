@@ -119,6 +119,22 @@ kbd {
   white-space: nowrap;
 }
 
+/* Carré à code : un caractère à usage privé sans glyphe dans les polices
+   du système, montré par son code hexadécimal (2 lignes, 2 ou 3 colonnes) */
+.hex-box {
+  display: inline-grid;
+  grid-template-columns: repeat(var(--cols, 2), 1ch);
+  gap: 0.15em 0.1em;
+  padding: 0.3em 0.35em;
+  border: max(1px, 0.08em) solid currentcolor;
+  border-radius: 0.2em;
+  font-family: var(--font-mono);
+  font-size: 0.32em;
+  font-style: normal;
+  line-height: 1;
+  vertical-align: middle;
+}
+
 /* Petites étiquettes en capitales (intertitres d'interface) */
 .eyebrow {
   color: var(--accent-2);
